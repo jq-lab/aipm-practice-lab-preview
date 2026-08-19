@@ -1,0 +1,62 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stamp deployed revision
+        env:
+          DEPLOYMENT_SHA: ${{ github.sha }}
+        run: node -e 'const fs=require("fs");const p=JSON.parse(fs.readFileSync("version.json","utf8"));p.deploymentSha=process.env.DEPLOYMENT_SHA;fs.writeFileSync("version.json",JSON.stringify(p,null,2)+"\n")'
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  verify:
+    needs: deploy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify deployed SHA and lesson page
+        env:
+          PAGE_URL: ${{ needs.deploy.outputs.page_url }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          node <<'NODE'
+          const base = process.env.PAGE_URL.endsWith('/') ? process.env.PAGE_URL : process.env.PAGE_URL + '/';
+          for (let attempt = 1; attempt <= 24; attempt += 1) {
+            try {
+              const version = await fetch(base + 'version.json', { cache: 'no-store' }).then((response) => response.json());
+              const lesson = await fetch(base + 'lessons/2-1/', { cache: 'no-store' }).then((response) => response.text());
+              if (version.deploymentSha === process.env.EXPECTED_SHA && lesson.includes('大模型是如何训练出来的')) {
+                console.log('Live deployment verified:', base, version.deploymentSha);
+                process.exit(0);
+              }
+            } catch (error) { console.log('Attempt', attempt, String(error)); }
+            await new Promise((resolve) => setTimeout(resolve, 5000));
+          }
+          console.error('Deployment did not converge to expected SHA');
+          process.exit(1);
+          NODE
